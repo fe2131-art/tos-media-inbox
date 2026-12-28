@@ -1,0 +1,245 @@
+# ============================================================
+# Media Inbox 2.2.0 for TOS 7 (#1100)
+# - Upstream: https://github.com/nofuturekid/media-inbox
+#   (MIT, see upstream-LICENSE.txt; GitHub repo license
+#   field says MIT, LICENSE text itself settles it:
+#   1,069 B, sha256
+#   967242c0ff7235f32afaa752a3b2e23760ecd151bb23183b7b6356636e050ee5,
+#   the canonical MIT text, Copyright (c) 2026 Thomas Kroll.
+#   No carve-out, no commercial licence.)
+#   Image definition is the upstream repo itself
+#   (Dockerfile, built by .github/workflows/build.yml for
+#   linux/amd64, linux/arm64; push to ghcr.io AND
+#   docker.io/nofuturekid/media-inbox with :latest and
+#   :x.y.z -- this is the official image, not a third-party
+#   mirror. The image labels carry
+#   org.opencontainers.image.revision 5336d089372c0b6df89a45ae4691290f07b38caf,
+#   which is exactly the git tag v2.2.0 SHA, and the GitHub
+#   release v2.2.0 was published 2026-12-28. The upstream
+#   compose.yaml points at ghcr.io only because the same CI
+#   pushes the same build to both registries; this package
+#   uses the Docker Hub image per the E9 gate.)
+# - Image: nofuturekid/media-inbox:2.2.0 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-29:
+#   amd64 327,133,368 B
+#   sha256:86aaefb6f3a1d50c9a0296d454bcd31f52c1265cfc6107594328b8635c97e6e2,
+#   arm64 319,527,773 B
+#   sha256:bfef428738098ec1e377022e16f37b38671ef3717d11123ec8bf1dc7c0616fb1;
+#   manifest index sha256:ace772c56b324a02cc6632f78a57d522c89a2f3902584ac4b3284612f80c8a98.
+#   The version tag 2.2.0 is pinned; latest is prohibited.
+#   The image config (both arches) says User 99:100,
+#   Entrypoint null, Cmd ["python", "-m", "media_inbox"],
+#   WorkingDir /app, ExposedPorts 8787/tcp, Volumes
+#   /config + /downloads, Env HOME=/config,
+#   MEDIA_INBOX_VERSION=2.2.0, MEDIA_INBOX_CONFIG_DIR=/config,
+#   MEDIA_INBOX_DOWNLOAD_DIR=/downloads,
+#   MEDIA_INBOX_HOST=0.0.0.0, HEALTHCHECK (python urllib
+#   probe of GET /health, interval 30s, timeout 5s,
+#   start-period 10s).
+# - License: MIT.
+# - Single container, ONE published port: Web UI on 8787
+#   inside, 19714 on the NAS (the x-app-meta web port).
+#   Plain HTTP, no TLS. The server listens on 0.0.0.0:8787
+#   by default (MEDIA_INBOX_HOST). No other listener.
+# - Non-root: the image declares USER 99:100 and chowns
+#   /config and /downloads to 99:100 in the Dockerfile, and
+#   the upstream README says "The container runs as user 99
+#   and group 100; both folders must be writable for them,
+#   or set user:". This package uses user "99:100" (the
+#   image's own non-root user; 1000:1000 is NOT used because
+#   it would mismatch the shipped ownership of /config and
+#   /downloads). No root_exemption is needed: root is
+#   avoided, so V1 does not apply. cap_drop / security_opt
+#   are NOT in this draft: no upstream recipe asks for them
+#   and unconfirmed TOS keys are not added.
+# - D18 fallback (live dir): the stock app stops with
+#   SystemExit ("... is not writable for user 99 and group
+#   100.") when a volume is not writable (config.py
+#   check_folders). If the TOS review lab creates appdata
+#   root-owned, uid 99 cannot write and the container dies
+#   before serving anything. The wrapper therefore probes
+#   writability of each of the three mounts with a touch
+#   probe and, for mounts that fail, redirects ONLY via the
+#   app's own environment variables
+#   (MEDIA_INBOX_CONFIG_DIR, MEDIA_INBOX_DOWNLOAD_DIR,
+#   MEDIA_INBOX_WORK_DIR) to /tmp/media-inbox-live, and
+#   points HOME at the live config dir when /config fails.
+#   No directory is copied (the cp -a mode trap of
+#   2026-12-20 cannot fire); readable existing /config files
+#   are imported file-by-file with chmod 600 right after the
+#   copy (config.toml first, then media-inbox.db +
+#   -wal/-shm; a DB file that exists but is not readable is
+#   logged as a WARNING instead of being silently skipped,
+#   and the app starts with a fresh DB). The yt-dlp update
+#   folder and the site-packages folder are NOT imported
+#   (re-downloadable / re-cloneable; the app falls back to
+#   the bundled yt-dlp when the update folder is missing).
+#   On a normal install the mounts are writable and the
+#   fallback never fires. This design differs from the
+#   Tile38 -2 / Pluton -2 / GOFF -3 live-dir fallbacks (env
+#   redirection instead of file copying), but it is still
+#   Phase C's decision point in the boot check: if the
+#   fallback itself breaks startup, redesign before
+#   submitting -- the same implementation is NOT reused
+#   unverified (Tile38/Pluton/GOFF lesson).
+# - Auth (S4): sign-in is OFF by default (upstream design;
+#   db.py DEFAULT_SETTINGS "login": "off"). There is NO
+#   default password: anyone who can reach the server can
+#   use it until sign-in is turned on in Settings ->
+#   Sign-in, where the account gets a username and a
+#   password then. The .lang / Remarks disclose the
+#   no-auth-by-default shape and the LAN-only warning
+#   (README: "Do not expose it to the internet that way.").
+#   External sign-in (Authentik etc.) is an addition to the
+#   password, never a replacement, and is NOT configured in
+#   this package (the user enables it later if wanted).
+# - yt-dlp auto-update (C8): no telemetry (code search:
+#   sentry/posthog/analytics/telemetry 0 hits in
+#   media_inbox/), no self-release check. yt-dlp updates
+#   itself weekly from PyPI (DEFAULT_SETTINGS
+#   ytdlp_auto_update "weekly", channel "stable"): the
+#   background loop checks pypi.org/pypi/yt-dlp/json, and
+#   installs the newest version next to the current one
+#   under <config>/yt-dlp/<version>/, tests it before
+#   switching, and can roll back; it sends no personal
+#   data, and Settings switches it off. Site packages
+#   install only from git repositories the user configures
+#   (package_sources, empty by default; git clone --depth 1).
+#   Downloads go only to the sites the user chooses
+#   (allow_private_urls defaults to false).
+# - Healthcheck: the image ships one (python urllib probe
+#   of GET /health, interval 30s, timeout 5s, start-period
+#   10s), and the compose repeats the IDENTICAL probe
+#   verbatim so verify sees a real healthcheck key with a
+#   real probe. Not a --version probe. curl is NOT
+#   installed in the image (Dockerfile apt installs ffmpeg
+#   and git only), so the probe must stay python. The
+#   compose adds retries 3; the start-period stays 10s
+#   (the first start only creates the DB and the yt-dlp
+#   folder; the boot check measures the real first-start
+#   time and the start-period is adjusted here if 10s
+#   proves wrong).
+# - HOME: the image config sets HOME=/config. On a normal
+#   install /config is writable, so HOME is writable too.
+#   In the D18 fallback the wrapper points HOME at the
+#   live config dir. If startup fails with HOME=/config
+#   in the boot check, the fix is HOME=/tmp in the compose
+#   env (a design change, not a runtime fallback).
+# - /work: the upstream README recommends mounting a folder
+#   at /work so unfinished downloads stay away from the
+#   target folder ("Finished files are then copied to the
+#   target in one step."). This package mounts an appdata
+#   work folder at /work. Without the mount the app would
+#   use /downloads/.media-inbox instead; the mount is the
+#   upstream-recommended shape.
+# - read_only is NOT set (not a TOS package requirement;
+#   the app writes its state to /config by design).
+# - Volumes: three mounts, all under the TOS appdata tree.
+#   /config holds the SQLite DB (media-inbox.db), the
+#   startup config (config.toml), the yt-dlp updates
+#   (yt-dlp/<version>/) and the site packages.
+#   /downloads holds finished downloads (videos / music /
+#   pictures by default). /work holds unfinished downloads
+#   (/work/.media-inbox).
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: nofuturekid/media-inbox:2.2.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "99:100"
+    environment:
+      - TZ=UTC
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/config
+      - /Volume1/DockerAppData/__APP_ID__/downloads:/downloads
+      - /Volume1/DockerAppData/__APP_ID__/work:/work
+    ports:
+      - "19714:8787"
+    # Wrapper entrypoint (sh -c: the image is Debian, so
+    # /bin/sh exists; the image has no entrypoint and no
+    # tini, so PID 1 becomes the exec'd python process).
+    # It (1) touch-probes writability of /config,
+    # /downloads and /work, (2) when a mount is not
+    # writable, redirects it via the app's own env vars
+    # (MEDIA_INBOX_CONFIG_DIR, MEDIA_INBOX_DOWNLOAD_DIR,
+    # MEDIA_INBOX_WORK_DIR) to a live dir under /tmp (D18;
+    # data in the live dir does not survive a container
+    # recreation), pointing HOME at the live config dir
+    # when /config fails, importing readable existing
+    # /config files file-by-file with chmod 600 right
+    # after the copy (config.toml, then media-inbox.db +
+    # -wal/-shm; an unreadable DB file is logged as a
+    # WARNING and the app starts with a fresh DB; the
+    # yt-dlp update folder and site packages are NOT
+    # imported -- they are re-downloadable / re-cloneable),
+    # (3) then execs the stock app so the server process
+    # itself is what runs. No sed is used in the wrapper
+    # (the YAML double-quoted-scalar sed `a\` trap of
+    # 2026-12-27 cannot fire).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        # WRAPPER-BEGIN
+        LIVE="/tmp/media-inbox-live"
+        if touch /config/.media-inbox-write-probe 2>/dev/null; then
+          rm -f /config/.media-inbox-write-probe
+        else
+          echo "[media-inbox-wrapper] WARNING: /config is not writable (TOS appdata root-owned?); using live dir /tmp/media-inbox-live/config -- settings and the database will not survive a container recreation" >&2
+          mkdir -p "$LIVE/config"
+          if [ -f /config/config.toml ] && [ -r /config/config.toml ]; then
+            cp /config/config.toml "$LIVE/config/config.toml" 2>/dev/null && chmod 600 "$LIVE/config/config.toml" 2>/dev/null || echo "[media-inbox-wrapper] WARNING: could not import /config/config.toml" >&2
+          elif [ -f /config/config.toml ]; then
+            echo "[media-inbox-wrapper] WARNING: /config/config.toml exists but is not readable -- it will not be imported" >&2
+          fi
+          for f in media-inbox.db media-inbox.db-wal media-inbox.db-shm; do
+            if [ -f "/config/$f" ] && [ -r "/config/$f" ]; then
+              cp "/config/$f" "$LIVE/config/$f" 2>/dev/null && chmod 600 "$LIVE/config/$f" 2>/dev/null || echo "[media-inbox-wrapper] WARNING: could not import /config/$f" >&2
+            elif [ -f "/config/$f" ]; then
+              echo "[media-inbox-wrapper] WARNING: /config/$f exists but is not readable -- it will not be imported; the login and saved state in that file will not carry over, starting with a fresh database" >&2
+            fi
+          done
+          chmod -R u+w "$LIVE/config" 2>/dev/null
+          export MEDIA_INBOX_CONFIG_DIR="$LIVE/config"
+          export HOME="$LIVE/config"
+        fi
+        if touch /downloads/.media-inbox-write-probe 2>/dev/null; then
+          rm -f /downloads/.media-inbox-write-probe
+        else
+          echo "[media-inbox-wrapper] WARNING: /downloads is not writable; using live dir /tmp/media-inbox-live/downloads -- finished downloads will not survive a container recreation" >&2
+          mkdir -p "$LIVE/downloads"
+          export MEDIA_INBOX_DOWNLOAD_DIR="$LIVE/downloads"
+        fi
+        if touch /work/.media-inbox-write-probe 2>/dev/null; then
+          rm -f /work/.media-inbox-write-probe
+        else
+          echo "[media-inbox-wrapper] WARNING: /work is not writable; using live dir /tmp/media-inbox-live/work -- unfinished downloads will not survive a container recreation" >&2
+          mkdir -p "$LIVE/work"
+          export MEDIA_INBOX_WORK_DIR="$LIVE/work"
+        fi
+        # The media_inbox package lives in /app (not in
+        # site-packages); it is found only via the image
+        # WORKDIR /app. cd there explicitly so the exec below
+        # does not depend on the container's starting cwd
+        # (wave244 run 1: chroot starts at /, `python -m
+        # media_inbox` died with No module named media_inbox).
+        cd /app
+        exec python -m media_inbox
+        # WRAPPER-END
+    # Healthcheck: identical to the image's own probe
+    # (GET /health expecting {"status":"ok"}), with python
+    # (installed in the image) because curl is not.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8787/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+x-app-meta:
+  web:
+    port: 19714
+    protocol: http
